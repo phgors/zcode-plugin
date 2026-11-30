@@ -6,8 +6,8 @@
 
 | 组件 | 说明 |
 |---|---|
-| `unattended` 技能 | 无人值守驱动者模式：主会话只做观察者，逐张 spawn 后台代理完成工单集 |
-| `unattended-workflow` 技能 | 工作流引擎版无人值守：一个 dynamic-workflow 后台运行，支持指定子代理模型、实时看板、运行前确认 |
+| `unattended` 技能 | 无人值守驱动者模式：主会话只做观察者，逐张 spawn 后台子智能体完成工单集；用户选择时可并行（每张独立 worktree，串行落地） |
+| `unattended-workflow` 技能 | 工作流引擎版无人值守：一个 dynamic-workflow 后台运行，支持指定子智能体模型、实时看板、运行前确认；用户选择时可并行（按波次扇出，每张独立 worktree，串行落地） |
 | `load-agents-local` 钩子 | SessionStart（startup/resume）时读取项目根的 git-ignored `AGENTS.local.md` 并注入会话上下文，作为最高优先级的项目覆盖指令 |
 
 ## 安装（本地市场测试）
