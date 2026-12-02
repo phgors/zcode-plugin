@@ -1,6 +1,6 @@
 ---
 name: unattended-workflow
-description: "Drive a ticket set to completion unattended using the dynamic-workflow engine: one driver workflow runs in the background, one fresh subagent per ticket (serial by default; optional parallel waves with one git worktree per ticket), deterministic verification per landing, a live ticket board, a confirmation gate before anything runs, and model selection via subagent_model. Same ticket discipline as the unattended skill, workflow-driven. Use whenever the user asks to 无人值守/后台跑完/overnight-run a ticket set AND names the engine or a model (用XX模型无人值守跑工单/换便宜模型跑/工作流引擎无人值守/要实时看板/要运行前确认把关/工作流并行跑工单), or to resume a stalled workflow-driver run — typically after tickets were broken down via /to-tickets. For the classic background-agent driver (no model named, no workflow requested), use the unattended skill instead. Not for interactive single-ticket work."
+description: "Drive a ticket set to completion unattended using the dynamic-workflow engine: one driver workflow runs in the background, one fresh subagent per ticket (serial, frontier-ordered), deterministic verification per landing, a live ticket board, a confirmation gate before anything runs, and model selection via subagent_model. Same ticket discipline as the unattended skill, workflow-driven. Use whenever the user asks to 无人值守/后台跑完/overnight-run a ticket set AND names the engine or a model (用XX模型无人值守跑工单/换便宜模型跑/工作流引擎无人值守/要实时看板/要运行前确认把关), or to resume a stalled workflow-driver run — typically after tickets were broken down via /to-tickets. For the classic background-agent driver (no model named, no workflow requested), use the unattended skill instead. Not for interactive single-ticket work."
 disable-model-invocation: true
 ---
 
@@ -12,14 +12,13 @@ Orchestrate a ticket set to completion with ONE dynamic-workflow script: the mai
 
 | | unattended（默认） | 本技能 |
 |---|---|---|
-| 引擎 | 主会话逐张 spawn 后台子智能体 | 一个 `CreateWorkflow` 运行 |
-| 指定模型 | 经 Agent 的 `subagent_type` 选子智能体类型 | 支持 `subagent_model`（取所选类型定义文件的 `model`） |
-| 并行 | 用户明确选了并行时允许，驱动者手动建 worktree 隔离 | 用户明确选了并行时按波次扇出，每张独立 worktree，落地串行 |
+| 引擎 | 主会话逐张 spawn 后台 Agent | 一个 `CreateWorkflow` 运行 |
+| 指定模型 | 不支持（后台代理固定用会话模型） | 支持 `subagent_model` |
 | 运行前把关 | 无 | 确认页（阶段图 + 命令清单） |
 | 实时进度 | 每张完成一条通知 | `artifact.board` 看板逐张更新 |
 | 出错恢复 | 一句话续跑（repo 即状态） | 修订脚本 `AmendWorkflow`，已完成工单缓存零成本复用 |
 
-用户点名了模型，或明说要工作流引擎/看板/运行前确认 → 本技能；否则 → `unattended`；用户选了并行 → 两者皆可，按其余偏好定。看板与确认页是附带好处，不单独作为切换理由向用户推销。
+用户点名了模型，或明说要工作流引擎/看板/运行前确认 → 本技能；否则 → `unattended`。看板与确认页是附带好处，不单独作为切换理由向用户推销。
 
 ## 前置：加载编写契约
 
@@ -28,9 +27,7 @@ Load the `dynamic-workflows` skill via the Skill tool BEFORE anything else — `
 ## Inputs
 
 1. **Ticket set**: a directory of ticket files (e.g. `.scratch/<slug>/issues/`) or an equivalent tracker query. If the user didn't name one, discover it: read `AGENTS.md` / `docs/agents/issue-tracker.md` for the repo's tracker convention; if several efforts exist, ask which slug.
-2. Optional: **model**（用户点名的模型或子智能体类型：模型原样传 `CreateWorkflow` 的 `subagent_model`；类型则读其定义文件 `~/.zcode/agents/<name>.md` frontmatter 的 `model` 字段传入——工作流子智能体是专用运行时，不认 `subagent_type`。只在用户要求时传；解析不了用 `ListModels`）。
-3. Optional: **parallel**（用户在拆工单后的提问里选了并行才启用，见「并行骨架」；可带并行度，默认 3。并发由脚本的波次大小控制，不传 `max_concurrency`，除非用户点名了上限）。
-4. Optional: per-run ticket budget (default: all — run until done or blocked), dead-man cron (default: offer, don't auto-create).
+2. Optional: **model**（用户点名的模型，原样传 `CreateWorkflow` 的 `subagent_model`，只在用户要求时传；解析不了用 `ListModels`）, per-run ticket budget (default: all — run until done or blocked), dead-man cron (default: offer, don't auto-create).
 
 ## Startup self-check（主会话里做，写脚本之前）
 
@@ -38,7 +35,6 @@ Load the `dynamic-workflows` skill via the Skill tool BEFORE anything else — `
 2. Confirm the integration branch exists with a clean tree; run build + tests once — fix red BEFORE starting (a green baseline is what makes every later landing verifiable). This run doubles as the gate survey: write down the repo's real build/test commands; they go into the script as `world.run` **string literals**.
 3. Scan ticket `Status:` lines; compute the **frontier** = open tickets whose `Blocked by` are all resolved, lowest number first.
 4. If a ticket is `ready-for-agent` but its Comments record an unresolved blocker, skip it per stop rule R1.
-5. 并行模式追加：把 `.worktrees/` 写入 `.git/info/exclude`（已含则跳过），主工作树保持干净；确认第 2 步记下的构建/测试命令从主工作树执行时不会递归进 `.worktrees/`（pytest、go、eslint 默认忽略点目录；tsc 若 `include` 为 `**/*` 需加 `exclude`，否则主工作树的类型检查会把各工作树的副本一并编译）；`git worktree list` 有残留 `.worktrees/*` 时，有在场运行则交给它续跑，无在场运行则报告并询问后再清（`git worktree remove --force`，分支用 `-d`，被拒即停）。
 
 ## The driver script（骨架）
 
@@ -114,125 +110,9 @@ return <WorkflowReport：conclusion（共 N 张、落地/搁置/待人工各多�
         status=verified|unconfirmed、severity）、verified（跑过的命令）、notCovered（待人工项及原因）>;
 ```
 
-Engine rules（工作流契约，不可协商）：默认串行——每轮一个 `await`；用户选了并行才按下方并行骨架扇出，扇出回调里只做 `ask`（`phase()`/`hole()` 不得进回调），落地（rebase → ff 合并 → 构建）始终在主流程串行；`ROUND_CAP` 必须有；每轮从活的工单文件重算 frontier；phase 名与一切用户可见文字用用户的语言、说工作不说机制；**不轮询**——完成通知自带 return 与全部已报工单。
+Engine rules（工作流契约，不可协商）：**串行是纪律**——每轮一个 `await`，绝不并行扇出工单（R6）；`ROUND_CAP` 必须有；每轮从活的工单文件重算 frontier；phase 名与一切用户可见文字用用户的语言、说工作不说机制；**不轮询**——完成通知自带 return 与全部已报工单。
 
-## 并行骨架（用户选了并行时，替换上面骨架的主循环）
-
-接口、看板与收尾不变，仅看板 `columns` 改为 `["running", "landed", "parked", "blocked"]`。两条平台约束决定了形状：`world.run` 固定在主工作树执行、进不了工作树，所以合入前的构建重跑交给工程师；工作流子智能体的 Bash `cd` 会跨命令保留（与 Agent 工具的子智能体相反），相对路径从第二条命令起就会失效，所以模板与追问一律用工作树的绝对路径。
-
-```ts
-// 替换串行骨架里从 `const ROUND_CAP` 到主循环结束的部分
-const K = <并行度：用户给了数就用，默认 3>;
-const INTEGRATION = <集成分支名>;
-const WS = <工作区绝对路径>;   // 追问里一律用它拼工作树绝对路径
-const stem = (t: Ticket) => t.path.split("/").pop()!.replace(/\.md$/, "");   // 工单文件名去掉 .md
-const wt = (t: Ticket) => `.worktrees/${stem(t)}`;
-const br = (t: Ticket) => `feat/${stem(t)}`;
-
-async function takeFrontier(k: number): Promise<Ticket[]> {
-  // 同 nextTicket() 的解析，返回 frontier 上号数最小的至多 k 张
-}
-
-const ROUND_CAP = <Math.ceil(工单总数 / K) + 少量余量；用户给了预算就用预算>;  // 禁止无上限循环
-const retried = new Set<string>();   // R5：每张工单最多两次尝试
-let halt = false;                    // 主工作树被误改 → 停下交人
-
-async function land(t: Ticket, impl: Agent, outcome: TicketOutcome): Promise<TicketOutcome> {
-  const parked = (note: string): TicketOutcome => ({ id: t.id, status: "parked", commit: "", note });
-  const dropWorktree = () => world.run("git", ["worktree", "remove", "--force", wt(t)], { output: "discard" });
-  if (outcome.status !== "landed") {            // 工程师已按停止规则搁置/阻塞：清工作树，分支保留
-    await dropWorktree();
-    return outcome;
-  }
-  for (let attempt = 0; attempt < 2; attempt++) {
-    // 1) 基点落后于集成分支（同一波里前一张落地后必然落后）→ rebase；冲突交回工程师
-    const behind = await world.run("git", ["-C", wt(t), "merge-base", "--is-ancestor", INTEGRATION, "HEAD"], { output: "discard" });
-    let rebased = false;
-    if (behind.exitCode !== 0) {
-      const rb = await world.run("git", ["-C", wt(t), "rebase", INTEGRATION], { output: "discard" });
-      if (rb.exitCode !== 0) {
-        await world.run("git", ["-C", wt(t), "rebase", "--abort"], { output: "discard" });
-        outcome = await impl.ask<TicketOutcome>(
-          `集成分支已有其他工单落地，你的分支 rebase 冲突。在工作树 ${WS}/${wt(t)}/ 内执行 git rebase ${INTEGRATION}，解决冲突后用 GIT_EDITOR=true git rebase --continue，重跑构建与测试、提交，再报告。`,
-        );
-        if (outcome.status !== "landed") { await dropWorktree(); return outcome; }
-        continue;                               // 回到 1) 复核；第二次仍冲突则循环结束后搁置
-      }
-      rebased = true;
-    }
-    // 2) 基点移动过 → 工程师在新基点上重跑构建与测试（world.run 进不了工作树）
-    if (rebased) {
-      outcome = await impl.ask<TicketOutcome>(
-        `你的分支已被 rebase 到最新集成分支。在工作树 ${WS}/${wt(t)}/ 内重跑构建与测试；红则修复并提交；然后报告。`,
-      );
-      if (outcome.status !== "landed") { await dropWorktree(); return outcome; }
-    }
-    // 3) 主工作树必须干净——非空说明工程师误改了主工作树，停下交人
-    const st = await world.run("git", ["status", "--porcelain"]);
-    if (st.stdout.trim() !== "") {
-      halt = true;
-      return { id: t.id, status: "blocked", commit: "", note: `主工作树被误改：${st.stdout.trim()}` };
-    }
-    // 4) ff 合并 + 确定性核验（同串行骨架）
-    const mg = await world.run("git", ["merge", "--ff-only", br(t)], { output: "discard" });
-    const ticketText = await files.read(t.path);
-    const build = await world.run(<仓库真实构建命令字面量>, <args>, { output: { tail: 20 } });
-    const resolved = ticketText.includes("Status: resolved");
-    if (mg.exitCode !== 0 || !resolved || build.exitCode !== 0) {
-      outcome = await impl.ask<TicketOutcome>(   // R2：派回同一位修一次
-        `落地核验未过（合并=${mg.exitCode}，工单 resolved=${resolved}，构建=${build.exitCode}：${build.stdout}${build.stderr}）。在工作树 ${WS}/${wt(t)}/ 修复并提交，重跑测试后报告。`,
-      );
-      const mg2 = await world.run("git", ["merge", "--ff-only", br(t)], { output: "discard" });
-      const build2 = await world.run(<仓库真实构建命令字面量>, <args>, { output: "discard" });
-      if (outcome.status !== "landed" || mg2.exitCode !== 0 || build2.exitCode !== 0) { await dropWorktree(); return parked("落地核验两次未过"); }
-    }
-    // 5) 清理并上报
-    await world.run("git", ["worktree", "remove", wt(t)], { output: "discard" });
-    await world.run("git", ["branch", "-d", br(t)], { output: "discard" });   // 被拒（未合并）即停下问用户，不换 -D
-    const head = await world.run("git", ["rev-parse", "--short", "HEAD"]);
-    return { ...outcome, commit: head.stdout.trim() };
-  }
-  await dropWorktree();
-  return parked("rebase 冲突两次未解决");
-}
-
-for (let round = 0; round < ROUND_CAP && !halt; round++) {
-  phase("从可开工的工单里取一波，各建独立工作树");
-  const wave = await takeFrontier(K);
-  if (wave.length === 0) break;
-  for (const t of wave) {
-    await world.run("git", ["worktree", "remove", "--force", wt(t)], { output: "discard" });   // 残留则清，失败忽略
-    await world.run("git", ["worktree", "add", "-B", br(t), wt(t), INTEGRATION], { output: "discard" });   // -B：残留分支被重置，幂等
-    report({ id: t.id, title: t.title, status: "running", commit: "", note: "" }, "tickets");
-  }
-
-  phase("并行实现这一波工单");
-  const results = await Promise.all(wave.map(async (t) => {
-    const impl = agent(`实现工程师-${t.id}`, { system: <实现工程师 persona> });
-    try {
-      let outcome = await impl.ask<TicketOutcome>(<工单提示词模板·并行差异版，填好本票与工作树路径>);
-      if (outcome.status !== "landed" && !retried.has(t.id)) {          // R5 的第一次重试
-        retried.add(t.id);
-        outcome = await impl.ask<TicketOutcome>(
-          `上一次尝试未落地（${outcome.note}）。这是第二次也是最后一次机会，卡点若属规格缺口按停止规则搁置。`,
-        );
-      }
-      return { t, impl, outcome };
-    } catch (e) {                                                        // 一张失败只损失这一张
-      const failed: TicketOutcome = { id: t.id, status: "parked", commit: "", note: `派发失败：${String(e)}` };
-      return { t, impl, outcome: failed };
-    }
-  }));
-
-  phase("逐张合入集成分支并核验");
-  for (const { t, impl, outcome } of results) {
-    report({ ...(await land(t, impl, outcome)), title: t.title }, "tickets");
-    if (halt) break;   // 主工作树被误改：收尾交人，不再落地
-  }
-}
-```
-
-## 子智能体：实现工程师（ask 模板，与 unattended 同文）
+## 子代理：实现工程师（ask 模板，与 unattended 同文）
 
 ```
 你是 <项目名> 的实现工程师，完成一张工单：<NN> <标题>。
@@ -259,22 +139,7 @@ Comments 记卡点＋报告说明；真机/提权/真网类验收完成可自动
 "待人工"；严禁半成品落地、擅改规格文档、同时多条任务分支。
 ```
 
-persona 除角色外必带诚实条款："如果一项检查不可能通过，或你的指令互相矛盾，升级提问并如实说明，不要绕过去。" 子智能体的返回值就是 `TicketOutcome`——把模板第 5 步的"最终报告"对齐到这三个字段。
-
-### 并行模式下的模板差异（与 unattended 同文）
-
-并行模式下模板只改下面几处，其余与上文同文：
-
-- 开头加一段：「你的工作树：`<workspace 绝对路径>/.worktrees/<stem>/`，分支 `feat/<stem>` 已从 <集成分支> 检出。
-  每条 Bash 命令都以 `cd <workspace 绝对路径>/.worktrees/<stem> &&` 开头（这里 cd 会跨命令保留，相对路径从第二条命令起失效）；
-  Read/Edit/Write 与搜索一律写工作区相对路径 `.worktrees/<stem>/...`。
-  不要碰主工作树，不要合并，不要删分支——落地由驱动者串行执行。」
-- 必读第 2 条的工单文件路径：`.worktrees/<stem>/<原工单路径>`（改的是工作树里的副本，随分支一起落地）。
-- 第 0 步：确认当前分支是 `feat/<stem>` 且工作树干净（不是集成分支）。
-- 第 2 步：工单置 Status: claimed（提交到 feat/<stem>）——分支已存在，不再 checkout -b。
-- 第 3 步：删除。
-- 第 5 步：`status` 报 "landed" 的含义是「分支完成、本地构建与测试绿、可落地」；最新提交写 `feat/<stem>` 的 HEAD。
-- 收到驱动者的 rebase / 重跑 / 修复指令时，仍在同一工作树内操作，完成后按同样的三个字段报告；rebase 解决冲突后用 `GIT_EDITOR=true git rebase --continue`（子智能体里没有编辑器，裸的 `--continue` 会卡住）。
+persona 除角色外必带诚实条款："如果一项检查不可能通过，或你的指令互相矛盾，升级提问并如实说明，不要绕过去。" 子代理的返回值就是 `TicketOutcome`——把模板第 5 步的"最终报告"对齐到这三个字段。
 
 ## 停止规则（替不在场的用户做决定）
 
@@ -283,9 +148,9 @@ persona 除角色外必带诚实条款："如果一项检查不可能通过，�
 - R3 Dependency outside the repo's approved baseline: treat as R1.
 - R4 Acceptance needing real hardware / elevation / live network: complete everything automatable, check the box with a「待人工」note; never block on it（进 `notCovered`）。
 - R5 Two failed attempts on one ticket: park it（骨架里的 `retried` 集合 + 第二次 ask 已实现）。
-- R6 Never: land half-done work, skip a closure step, edit spec/ADR/convention docs, or run parallel task branches（并行模式下 `feat/<stem>` 由驱动者预先建好，工程师不自己开第二条分支）。
+- R6 Never: land half-done work, skip a closure step, edit spec/ADR/convention docs, or run parallel task branches。
 
-子智能体升级提问（`dwfq-...` 通知）→ 用 `ResolveWorkflowQuestion` 回答，按 R1–R6 判 parked/blocked；通知丢了用 `GetWorkflowRun` 的 `pendingQuestions` 兜底。
+子代理升级提问（`dwfq-...` 通知）→ 用 `ResolveWorkflowQuestion` 回答，按 R1–R6 判 parked/blocked；通知丢了用 `GetWorkflowRun` 的 `pendingQuestions` 兜底。
 
 ## 运行中与出错
 
@@ -304,4 +169,4 @@ persona 除角色外必带诚实条款："如果一项检查不可能通过，�
 
 ## Dead-man cron（optional）
 
-If the user wants survival across session death, offer a recurring scheduled task (1–2h interval) whose prompt is: run the anti-collision self-check first (dirty tree / a commit within the last 30 minutes on the integration branch or any `feat/*` branch → exit silently; a leftover `feat/*` branch from a parked ticket or a leftover `.worktrees/*` from a crashed run is not a collision signal — parallel wave prep resets both with `worktree remove --force` + `worktree add -B`); otherwise `ListWorkflowRuns` — a stopped run gets `ResumeWorkflowRun`, an errored one gets `AmendWorkflow` on its script file, no run in place starts fresh per this skill with a per-session budget of ~3 tickets. Always remind the user to delete it in the final report — and delete it yourself if the user asks.
+If the user wants survival across session death, offer a recurring scheduled task (1–2h interval) whose prompt is: run the anti-collision self-check first (dirty tree / existing `feat/*` branch / commit within 30 minutes → exit silently); otherwise `ListWorkflowRuns` — a stopped run gets `ResumeWorkflowRun`, an errored one gets `AmendWorkflow` on its script file, no run in place starts fresh per this skill with a per-session budget of ~3 tickets. Always remind the user to delete it in the final report — and delete it yourself if the user asks.
