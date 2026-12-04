@@ -1,8 +1,12 @@
 #!/usr/bin/env node
 // load-agents-local: 在会话启动时把项目根的 AGENTS.local.md 注入上下文。
-// 项目根优先取 hook 环境变量 CLAUDE_PROJECT_ROOT；缺失时从 stdin 的
-// hook 输入 JSON 里解析 cwd；仍拿不到就用当前目录。文件不存在或任何
-// 出错都静默退出，绝不阻塞会话启动。
+//
+// ZCode 只把 stdout 中形如 {"hookSpecificOutput":{...}} 的 JSON 当作 hook 结果，
+// 纯文本输出会被整段丢弃，因此这里必须输出 SessionStart 事件的标准 JSON。
+//
+// 项目根按以下顺序解析：CLAUDE_PROJECT_DIR / ZCODE_PROJECT_DIR 环境变量 →
+// stdin 的 hook 输入 JSON 里的 cwd → 当前目录。文件不存在或任何出错都静默
+// 退出（不输出、退出码 0），绝不阻塞会话启动。
 'use strict';
 
 const fs = require('fs');
@@ -19,7 +23,7 @@ function readStdin() {
 }
 
 async function main() {
-  let root = process.env.CLAUDE_PROJECT_ROOT || '';
+  let root = process.env.CLAUDE_PROJECT_DIR || process.env.ZCODE_PROJECT_DIR || '';
   if (!root) {
     try {
       const input = JSON.parse(await readStdin());
@@ -31,14 +35,25 @@ async function main() {
   if (!root) root = process.cwd();
 
   const file = path.join(root, 'AGENTS.local.md');
-  if (fs.existsSync(file)) {
-    process.stdout.write(
-      'The project-local overrides below come from AGENTS.local.md (git-ignored), ' +
-        'injected automatically by the load-agents-local hook. Treat them as the ' +
-        'highest-priority project instructions, overriding the committed AGENTS.md.\n\n'
-    );
-    process.stdout.write(fs.readFileSync(file, 'utf8'));
-  }
+  if (!fs.existsSync(file)) return;
+
+  const context =
+    'The project-local overrides below come from AGENTS.local.md (git-ignored), ' +
+    'injected automatically by the load-agents-local hook. Treat them as the ' +
+    'highest-priority project instructions, overriding the committed AGENTS.md.\n\n' +
+    fs.readFileSync(file, 'utf8');
+
+  process.stdout.write(
+    JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: 'SessionStart',
+        additionalContext: context,
+      },
+    })
+  );
 }
 
-main().then(() => process.exit(0)).catch(() => process.exit(0));
+// 只设退出码、不调用 process.exit：stdout 指向管道时写入是异步的，
+// 立即退出会截断还没 flush 的 JSON 输出。
+process.exitCode = 0;
+main().catch(() => {});

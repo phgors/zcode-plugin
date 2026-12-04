@@ -2,11 +2,12 @@
   "hooks": {
     "SessionStart": [
       {
-        "matcher": "startup|resume",
+        "matcher": "startup|resume|clear|compact",
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/load-agents-local.js\""
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/load-agents-local.js\"",
+            "timeoutMs": 5000
           }
         ]
       }
